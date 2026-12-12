@@ -7,8 +7,6 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
 
-import javax.swing.JOptionPane;
-import javax.swing.SwingUtilities;
 
 import org.cytoscape.application.CyApplicationManager;
 import org.cytoscape.command.StringToModel;
@@ -116,6 +114,8 @@ public final class MapColumnCommandTask extends AbstractTask implements Observab
 	private CyTable networkTable;
 	private CyTable nodeTable;
 	private String new_column_name;
+	private int mappedCount;
+	private int unmappedCount;
 
 	@Override
 	public void run(final TaskMonitor taskMonitor) throws Exception {
@@ -145,23 +145,17 @@ public final class MapColumnCommandTask extends AbstractTask implements Observab
 		}
 		
 		
-		if (mapFrom == null) {
-			taskMonitor.showMessage(TaskMonitor.Level.ERROR,  "Column name must be specified");
-			return;
-		}
+		if (mapFrom == null)
+			throw new IllegalArgumentException("The source database (mapFrom) must be specified");
 
-		if (mapTo == null) {
-			taskMonitor.showMessage(TaskMonitor.Level.ERROR,  "New column name must be specified");
-			return;
-		}
+		if (mapTo == null)
+			throw new IllegalArgumentException("The target database (mapTo) must be specified");
 
 		String rawTarget = mapTo.getSelectedValue();
 		String rawSource = columnName.getSelectedValue();
 		column = nodeTable.getColumn(rawSource);
-		if (column == null) {
-			taskMonitor.showMessage(TaskMonitor.Level.ERROR,  "Can't find column "+rawSource+" in table "+nodeTable.toString());
-			return;
-		}
+		if (column == null)
+			throw new IllegalArgumentException("Can't find column " + rawSource + " in table " + nodeTable);
 //		column.setName(target_selection.getSelectedValue());
 		String speciesVal = null;
 		CyRow networkTableRow0 = null;
@@ -180,10 +174,7 @@ public final class MapColumnCommandTask extends AbstractTask implements Observab
 		speciesVal = species.getSelectedValue();
 			final MappingSource source = MappingSource.nameLookup("" + mapFrom.getSelectedValue());
 			if (column.getType() ==  Double.class || column.getType() ==  Integer.class || column.getType() ==  Boolean.class)
-			{
-				if (VERBOSE) System.out.println("Can't map a numeric column as identifiers");		// tell the user?
-				return;
-			}
+				throw new IllegalArgumentException("Can't map the numeric column " + column.getName() + " as identifiers");
 //			System.out.println("raw str: " + rawTarget);
 			MappingSource saveTarget = MappingSource.nameLookup(rawTarget);
 //			System.out.println("reading target as " + saveTarget);
@@ -215,13 +206,7 @@ public final class MapColumnCommandTask extends AbstractTask implements Observab
 				matched_ids = map.getMatchedIds();
 				unmatched_ids = map.getUnmatchedIds();
 			} catch (final Exception e) {
-				SwingUtilities.invokeLater(new Runnable() {
-					@Override
-					public void run() {
-						JOptionPane.showMessageDialog(null, e.getMessage(), "ID Mapping Error", JOptionPane.ERROR_MESSAGE);
-					}
-				});
-				return;
+				throw new IllegalStateException("ID mapping failed: " + e.getMessage(), e);
 			}
 
 			if (VERBOSE) {
@@ -273,7 +258,16 @@ public final class MapColumnCommandTask extends AbstractTask implements Observab
 			
 			
 			boolean many_to_one = false;
-			if (matched_ids.size() > 0) {
+			// Nothing mapped, usually because the species or source database is wrong: say so, rather than
+			// report a new column that was never made (CYTOSCAPE-13003)
+			if (matched_ids == null || matched_ids.isEmpty())
+				throw new IllegalStateException(noMatchMessage(ids.size(), column.getName(), mapFrom.getSelectedValue(),
+						mapTo.getSelectedValue(), speciesVal));
+
+			mappedCount = matched_ids.size();
+			unmappedCount = unmatched_ids != null ? unmatched_ids.size() : 0;
+
+			{
 				boolean all_single = false;
 				if (forceSingle) 
 					nodeTable.createColumn(new_column_name, String.class, false);	//index, 
@@ -295,7 +289,7 @@ public final class MapColumnCommandTask extends AbstractTask implements Observab
 			String msg = MappingUtil.createMsg(new_column_name, targ, src, ids, matched_ids, all_unique, non_unique,
 					unique, min, max, many_to_one, forceSingle);
 
-//			taskMonitor.showMessage(TaskMonitor.Level.INFO, msg);
+			taskMonitor.showMessage(TaskMonitor.Level.INFO, msg);
 
 //			putSpeciesProperty(saveSpecies.name());
 		}
@@ -303,22 +297,37 @@ public final class MapColumnCommandTask extends AbstractTask implements Observab
 	@SuppressWarnings("unchecked")
 	@Override
 	public <R> R getResults(Class<? extends R> type) {
+		boolean mapped = mappedCount > 0;
+
 		if (type.equals(String.class)) {
-			if (column == null)
-				return (R)"Unable to map column";
-			String res = "Mapped column "+mapFrom.getSelectedValue()+" in table "+nodeTable+" to "+mapTo.getSelectedValue();
-			return (R)res;
+			if (!mapped)
+				return (R) "Unable to map column";
+			return (R) resultText(new_column_name, mappedCount, unmappedCount, columnName.getSelectedValue(),
+					mapFrom.getSelectedValue(), mapTo.getSelectedValue());
 		} else if (type.equals(JSONResult.class)) {
-		
-			JSONResult res = () -> {if (column == null)
-				return "{}";
-			else {
-				if (VERBOSE) System.out.println("column = " + new_column_name);   // cyJSONUtil.toJson(column, true, false));
-				return "{ \"new column\" : \"" + new_column_name + " \" }" ;  // cyJSONUtil.toJson(column, true, false);
-			}};
-			return (R)res;
+			JSONResult res = () -> mapped ? resultJson(new_column_name, mappedCount, unmappedCount) : "{}";
+			return (R) res;
 		}
-		return (R)column;
+		return mapped ? (R) nodeTable.getColumn(new_column_name) : null;
+	}
+
+	static String noMatchMessage(int idCount, String column, String from, String to, String species) {
+		return "None of the " + idCount + " identifiers in column " + column + " could be mapped from " + from
+				+ " to " + to + " for species " + species + ". Check the species and source database.";
+	}
+
+	static String resultText(String newColumn, int mapped, int unmapped, String column, String from, String to) {
+		return "Mapped " + mapped + " of " + (mapped + unmapped) + " identifiers in column " + column + " from "
+				+ from + " to " + to + ", in the new column " + newColumn;
+	}
+
+	private static String quote(String text) {
+		return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+	}
+
+	static String resultJson(String newColumn, int mapped, int unmapped) {
+		return "{\"new column\": " + quote(newColumn) + ", \"mapped\": " + mapped
+				+ ", \"unmapped\": " + unmapped + "}";
 	}
 
 	@Override
