@@ -6,6 +6,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -18,6 +19,7 @@ import org.cytoscape.idmapper.IdGuess;
 import org.cytoscape.idmapper.IdMapper;
 import org.cytoscape.idmapper.IdMapping;
 import org.cytoscape.idmapper.MappingSource;
+import org.cytoscape.idmapper.Species;
 
 /**
  * An client for the Id Mapping service BridgeDB.
@@ -174,7 +176,10 @@ public class BridgeDbIdMapper implements IdMapper {
                                            final String database,
                                            final String query) throws IOException {
         
-    	String link = url_str + "/" + species + "/" + command;
+    	// The service knows latin names and names like "Zebra fish", but not the "Zebra_fish" of Species.name()
+    	final Species known = Species.lookup(species);
+    	final String organism = known == null ? species : known.latin();
+    	String link = url_str + "/" + URLEncoder.encode(organism, "UTF-8").replace("+", "%20") + "/" + command;
     	if (!"Unspecified".equals(database))
 			link += "/" + database;
     	final URL url = new URL(link);
